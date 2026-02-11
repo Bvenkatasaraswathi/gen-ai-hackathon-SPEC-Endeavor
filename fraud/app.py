@@ -1,150 +1,210 @@
 import streamlit as st
 import pandas as pd
-from sklearn.ensemble import RandomForestClassifier
+import os
 import pytesseract
 from PIL import Image
-import os
 import networkx as nx
-import datetime
+from sklearn.ensemble import RandomForestClassifier
 
-# -------------------------------
-# Configure Tesseract
-# -------------------------------
-pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+# ===============================
+# PAGE CONFIG
+# ===============================
+st.set_page_config(
+    page_title="AI Insurance Fraud Detection",
+    page_icon="🛡️",
+    layout="wide"
+)
 
-st.set_page_config(layout="wide")
-st.title("🚨 AI Insurance Fraud Detection Platform")
+# ===============================
+# MODERN UI
+# ===============================
+st.markdown("""
+<style>
+.stApp { background: linear-gradient(135deg,#020617,#0f172a); color:white; }
+.card { background:#020617; padding:20px; border-radius:16px;
+        box-shadow:0 0 20px rgba(0,255,255,0.3); margin-bottom:15px; }
+input, select { background:#020617 !important; color:white !important; }
+.stButton>button { background:linear-gradient(90deg,#00f5ff,#00ffa2);
+                   color:black; font-weight:bold; border-radius:10px; }
+</style>
+""", unsafe_allow_html=True)
 
-# -------------------------------
-# Shared Databases
-# -------------------------------
+st.markdown("<h1 style='text-align:center'>🛡️ AI Insurance Fraud Detection</h1>", unsafe_allow_html=True)
+
+# ===============================
+# SIDEBAR
+# ===============================
+st.sidebar.title("Insurance Types")
+insurance = st.sidebar.radio("Select Insurance", ["Accident","Life","Health","Agriculture","Property"])
+
+# ===============================
+# CHATBOT
+# ===============================
+st.sidebar.subheader("🤖 AI Assistant")
+if "chat" not in st.session_state:
+    st.session_state.chat = []
+
+msg = st.sidebar.text_input("Ask something")
+def bot(q):
+    q=q.lower()
+    if "fraud" in q: return "Fraud happens when claim or documents look abnormal."
+    if "accident" in q: return "Accident insurance covers vehicle and injury."
+    if "life" in q: return "Life insurance pays nominee after death."
+    if "health" in q: return "Health insurance pays hospital bills."
+    if "agriculture" in q: return "Agriculture insurance covers crop loss."
+    if "property" in q: return "Property insurance covers building damage."
+    return "I am your insurance AI assistant."
+
+if st.sidebar.button("Send"):
+    if msg:
+        st.session_state.chat.append(("You",msg))
+        st.session_state.chat.append(("AI",bot(msg)))
+
+for s,m in st.session_state.chat[-6:]:
+    st.sidebar.write(f"**{s}:** {m}")
+
+# ===============================
+# DATABASE
+# ===============================
 if not os.path.exists("document_db.csv"):
     pd.DataFrame(columns=["text","type"]).to_csv("document_db.csv", index=False)
-
 doc_db = pd.read_csv("document_db.csv")
 
-G = nx.Graph()
-
-# -------------------------------
-# OCR Function
-# -------------------------------
+# ===============================
+# OCR
+# ===============================
 def extract_text(file):
-    img = Image.open(file)
-    return pytesseract.image_to_string(img)
-
-# -------------------------------
-# Tabs
-# -------------------------------
-tab1, tab2 = st.tabs(["🚗 Accident Insurance", "⚰️ Life Insurance (Death Claim)"])
+    return pytesseract.image_to_string(Image.open(file))
 
 # ===============================
-# TAB 1 — ACCIDENT
+# TABS
 # ===============================
-with tab1:
-    st.subheader("Accident Claim Fraud Detection")
+tab1, tab2, tab3 = st.tabs(["📄 Claim Form","📁 Documents","📊 Result"])
 
-    premium = st.number_input("Premium Amount", min_value=0)
-    claim = st.number_input("Claim Amount", min_value=0)
-    severity = st.selectbox("Incident Severity", ["Minor", "Major", "Critical"])
-    police = st.selectbox("Police Report Available?", ["Yes", "No"])
-    hospital = st.text_input("Hospital Name")
-    garage = st.text_input("Garage Name")
-    fir = st.file_uploader("Upload FIR", type=["png","jpg","jpeg"])
+risk = 0
+doc_score = 100
+reasons = []
 
-    severity_map = {"Minor":0,"Major":1,"Critical":2}
-    police_map = {"Yes":1,"No":0}
+# ===============================
+# ACCIDENT
+# ===============================
+if insurance=="Accident":
+    with tab1:
+        premium=st.number_input("Premium")
+        claim=st.number_input("Claim")
+        severity=st.selectbox("Severity",["Minor","Major","Critical"])
+        police=st.selectbox("Police Report",["Yes","No"])
+    with tab2:
+        fir=st.file_uploader("Upload FIR")
 
-    data = {
-        "premium":[10000,20000,5000,30000,15000],
-        "claim":[50000,100000,20000,200000,60000],
-        "severity":[0,1,0,2,1],
-        "report":[1,0,1,0,1],
-        "fraud":[0,1,0,1,0]
-    }
-
-    df = pd.DataFrame(data)
-    model = RandomForestClassifier()
-    model.fit(df[["premium","claim","severity","report"]], df["fraud"])
-
-    if st.button("🔍 Check Accident Fraud"):
-        base_pred = model.predict([[premium, claim, severity_map[severity], police_map[police]]])[0]
-
-        doc_score = 100
-        fir_text = ""
-
+    if st.sidebar.button("Check Claim"):
+        if claim>premium*5:
+            risk+=40; reasons.append("Claim much higher than premium")
         if fir:
-            fir_text = extract_text(fir)
-            if len(fir_text.strip()) < 10:
-                doc_score -= 40
-            if fir_text in doc_db["text"].values:
-                doc_score -= 50
-                st.warning("⚠ FIR reused – possible fraud ring")
-
-        if fir_text and fir_text not in doc_db["text"].values:
-            doc_db = pd.concat([doc_db, pd.DataFrame({"text":[fir_text],"type":["FIR"]})])
-            doc_db.to_csv("document_db.csv", index=False)
-
-        G.add_edge(hospital, fir_text)
-        G.add_edge(garage, fir_text)
-        connections = len(list(G.neighbors(fir_text))) if fir_text in G else 0
-
-        risk = 0
-        if base_pred == 1: risk += 40
-        if doc_score < 60: risk += 40
-        if connections > 2: risk += 20
-
-        st.subheader("Results")
-        st.write("Fraud Risk:", risk, "%")
-        st.write("Document Validity:", doc_score, "%")
-
-        st.subheader("AI Explanation")
-        if base_pred == 1: st.write("- Claim pattern is suspicious")
-        if doc_score < 60: st.write("- Documents look fake or reused")
-        if connections > 2: st.write("- Connected to fraud network")
-
-        if risk >= 70:
-            st.error("🚨 High Risk Accident Fraud")
-        else:
-            st.success("✅ Claim Looks Genuine")
+            t=extract_text(fir)
+            if len(t)<10:
+                doc_score-=40; reasons.append("FIR looks fake or unreadable")
+            if t in doc_db.text.values:
+                doc_score-=50; reasons.append("FIR reused earlier")
+            else:
+                doc_db=pd.concat([doc_db,pd.DataFrame({"text":[t],"type":["FIR"]})])
+                doc_db.to_csv("document_db.csv",index=False)
 
 # ===============================
-# TAB 2 — LIFE INSURANCE
+# LIFE
 # ===============================
-with tab2:
-    st.subheader("Life Insurance (Death Claim) Fraud Detection")
+if insurance=="Life":
+    with tab1:
+        age=st.number_input("Policy Age (months)")
+        amount=st.number_input("Insured Amount")
+    with tab2:
+        cert=st.file_uploader("Upload Death Certificate")
 
-    name = st.text_input("Deceased Person Name")
-    policy_age = st.number_input("Policy Age (Months)", min_value=0)
-    insured = st.number_input("Insured Amount", min_value=0)
-    nominee = st.text_input("Nominee Name")
-    death_cert = st.file_uploader("Upload Death Certificate", type=["png","jpg","jpeg"])
+    if st.sidebar.button("Check Claim"):
+        if age<6:
+            risk+=30; reasons.append("Policy is very new")
+        if amount>500000:
+            risk+=30; reasons.append("High insured amount")
+        if cert:
+            t=extract_text(cert)
+            if len(t)<10:
+                doc_score-=40; reasons.append("Death certificate looks fake")
+            if t in doc_db.text.values:
+                doc_score-=50; reasons.append("Death certificate reused")
+            else:
+                doc_db=pd.concat([doc_db,pd.DataFrame({"text":[t],"type":["DEATH"]})])
+                doc_db.to_csv("document_db.csv",index=False)
 
-    if st.button("🔍 Check Death Claim Fraud"):
-        doc_score = 100
-        death_text = ""
+# ===============================
+# HEALTH
+# ===============================
+if insurance=="Health":
+    with tab1:
+        bill=st.number_input("Hospital Bill")
+    with tab2:
+        bill_doc=st.file_uploader("Upload Hospital Bill")
 
-        if death_cert:
-            death_text = extract_text(death_cert)
-            if len(death_text.strip()) < 10:
-                doc_score -= 40
-            if death_text in doc_db["text"].values:
-                doc_score -= 50
-                st.warning("⚠ Death certificate reused")
+    if st.sidebar.button("Check Claim"):
+        if bill>200000:
+            risk+=50; reasons.append("Hospital bill unusually high")
+        if bill_doc:
+            t=extract_text(bill_doc)
+            if len(t)<10:
+                doc_score-=40; reasons.append("Hospital bill unreadable")
 
-        if death_text and death_text not in doc_db["text"].values:
-            doc_db = pd.concat([doc_db, pd.DataFrame({"text":[death_text],"type":["DEATH"]})])
-            doc_db.to_csv("document_db.csv", index=False)
+# ===============================
+# AGRICULTURE
+# ===============================
+if insurance=="Agriculture":
+    with tab1:
+        land=st.number_input("Land (acres)")
+        loss=st.selectbox("Loss",["Low","Medium","High"])
+    with tab2:
+        crop_doc=st.file_uploader("Upload Crop Damage Proof")
 
-        risk = 0
-        if policy_age < 6: risk += 30
-        if insured > 500000: risk += 30
-        if doc_score < 60: risk += 40
+    if st.sidebar.button("Check Claim"):
+        if loss=="High" and land<2:
+            risk+=50; reasons.append("High loss on small land")
+        if crop_doc:
+            t=extract_text(crop_doc)
+            if len(t)<10:
+                doc_score-=40; reasons.append("Crop report unclear")
 
-        st.subheader("Results")
-        st.write("Death Claim Risk:", risk, "%")
-        st.write("Certificate Validity:", doc_score, "%")
+# ===============================
+# PROPERTY
+# ===============================
+if insurance=="Property":
+    with tab1:
+        value=st.number_input("Property Value")
+        damage=st.selectbox("Damage",["Low","Medium","High"])
+    with tab2:
+        prop_doc=st.file_uploader("Upload Damage Proof")
 
-        if risk >= 70:
-            st.error("🚨 High Risk Death Fraud")
-        else:
-            st.success("✅ Death Claim Looks Genuine")
+    if st.sidebar.button("Check Claim"):
+        if value>1000000 and damage=="High":
+            risk+=50; reasons.append("High value & high damage")
+        if prop_doc:
+            t=extract_text(prop_doc)
+            if len(t)<10:
+                doc_score-=40; reasons.append("Property document unreadable")
+
+# ===============================
+# RESULT
+# ===============================
+with tab3:
+    st.markdown("<div class='card'>",unsafe_allow_html=True)
+    if risk>=70:
+        st.error(f"🚨 HIGH FRAUD RISK – {risk}%")
+    else:
+        st.success(f"✅ Claim looks genuine – {risk}%")
+
+    st.metric("Document Validity", f"{doc_score}%")
+
+    if reasons:
+        st.subheader("Why this result?")
+        for r in reasons:
+            st.write("•", r)
+
+    st.markdown("</div>",unsafe_allow_html=True)
+
+
